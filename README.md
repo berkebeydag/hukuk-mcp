@@ -14,7 +14,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | ie
 
 ## Tek satır kurulum (`uvx`)
 
-GitHub’dan doğrudan çalışır; klasör kopyalamaya gerek yok. Aşağıdaki `berkebeydag/hukuk-mcp` adresini kendi repo URL’nizle değiştirin.
+GitHub’dan doğrudan çalışır; klasör kopyalamaya gerek yok.
 
 ```text
 uvx --from git+https://github.com/berkebeydag/hukuk-mcp.git hukuk-mcp
