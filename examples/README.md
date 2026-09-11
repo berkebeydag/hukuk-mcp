@@ -1,6 +1,6 @@
 # MCP örnekleri
 
-`OWNER/hukuk-mcp` kısmını GitHub kullanıcı adınız / org ile değiştirin.
+Repo: https://github.com/berkebeydag/hukuk-mcp
 
 | Dosya | İstemci |
 |-------|---------|

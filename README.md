@@ -1,4 +1,4 @@
-# Hukuk MCP
+﻿# Hukuk MCP
 
 Yerel MCP sunucusu: kamu Türk mevzuatı ve mahkeme/kurul kararlarını AI istemcilerine bağlar; dilekçe taslağı ve UYAP UDF üretir.
 
@@ -14,10 +14,10 @@ powershell -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | ie
 
 ## Tek satır kurulum (`uvx`)
 
-GitHub’dan doğrudan çalışır; klasör kopyalamaya gerek yok. Aşağıdaki `OWNER/hukuk-mcp` adresini kendi repo URL’nizle değiştirin.
+GitHub’dan doğrudan çalışır; klasör kopyalamaya gerek yok. Aşağıdaki `berkebeydag/hukuk-mcp` adresini kendi repo URL’nizle değiştirin.
 
 ```text
-uvx --from git+https://github.com/OWNER/hukuk-mcp.git hukuk-mcp
+uvx --from git+https://github.com/berkebeydag/hukuk-mcp.git hukuk-mcp
 ```
 
 ### Cursor
@@ -31,7 +31,7 @@ Settings → MCP veya proje `.cursor/mcp.json`:
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/OWNER/hukuk-mcp.git",
+        "git+https://github.com/berkebeydag/hukuk-mcp.git",
         "hukuk-mcp"
       ]
     }
@@ -48,7 +48,7 @@ Settings → MCP veya proje `.cursor/mcp.json`:
 command = "uvx"
 args = [
   "--from",
-  "git+https://github.com/OWNER/hukuk-mcp.git",
+  "git+https://github.com/berkebeydag/hukuk-mcp.git",
   "hukuk-mcp"
 ]
 startup_timeout_sec = 45
@@ -57,7 +57,7 @@ startup_timeout_sec = 45
 veya:
 
 ```powershell
-codex mcp add hukuk -- uvx --from git+https://github.com/OWNER/hukuk-mcp.git hukuk-mcp
+codex mcp add hukuk -- uvx --from git+https://github.com/berkebeydag/hukuk-mcp.git hukuk-mcp
 ```
 
 ### Claude Desktop / Claude Code
@@ -71,7 +71,7 @@ Claude Desktop: `%APPDATA%\Claude\claude_desktop_config.json`
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/OWNER/hukuk-mcp.git",
+        "git+https://github.com/berkebeydag/hukuk-mcp.git",
         "hukuk-mcp"
       ]
     }
@@ -92,7 +92,7 @@ Claude Desktop: `%APPDATA%\Claude\claude_desktop_config.json`
       "command": [
         "uvx",
         "--from",
-        "git+https://github.com/OWNER/hukuk-mcp.git",
+        "git+https://github.com/berkebeydag/hukuk-mcp.git",
         "hukuk-mcp"
       ],
       "enabled": true
@@ -106,7 +106,7 @@ Hazır kopyalar: [`examples/`](examples/).
 ## Geliştirici kurulumu
 
 ```powershell
-git clone https://github.com/OWNER/hukuk-mcp.git
+git clone https://github.com/berkebeydag/hukuk-mcp.git
 cd hukuk-mcp
 uv sync
 uv run hukuk-mcp

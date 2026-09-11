@@ -1,10 +1,10 @@
-{
+﻿{
   "mcpServers": {
     "hukuk": {
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/OWNER/hukuk-mcp.git",
+        "git+https://github.com/berkebeydag/hukuk-mcp.git",
         "hukuk-mcp"
       ]
     }

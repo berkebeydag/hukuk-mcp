@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Hukuk MCP" }]
+urls = { Homepage = "https://github.com/berkebeydag/hukuk-mcp", Repository = "https://github.com/berkebeydag/hukuk-mcp" }
 dependencies = [
   "fastmcp>=2.12.0",
   "httpx>=0.28.0",

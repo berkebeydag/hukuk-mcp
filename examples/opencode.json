@@ -1,4 +1,4 @@
-{
+﻿{
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
     "hukuk": {
@@ -6,7 +6,7 @@
       "command": [
         "uvx",
         "--from",
-        "git+https://github.com/OWNER/hukuk-mcp.git",
+        "git+https://github.com/berkebeydag/hukuk-mcp.git",
         "hukuk-mcp"
       ],
       "enabled": true
