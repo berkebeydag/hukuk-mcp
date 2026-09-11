@@ -1,0 +1,8 @@
+[mcp_servers.hukuk]
+command = "uvx"
+args = [
+  "--from",
+  "git+https://github.com/OWNER/hukuk-mcp.git",
+  "hukuk-mcp"
+]
+startup_timeout_sec = 45

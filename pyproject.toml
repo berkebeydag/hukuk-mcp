@@ -1,0 +1,40 @@
+[project]
+name = "hukuk-mcp"
+version = "0.1.0"
+description = "Yerel MCP: Türk mevzuatı, mahkeme kararları ve UDF dilekçe yardımcıları"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Hukuk MCP" }]
+dependencies = [
+  "fastmcp>=2.12.0",
+  "httpx>=0.28.0",
+  "beautifulsoup4>=4.13.0",
+  "lxml>=5.3.0",
+  "pypdf>=5.4.0",
+  "python-docx>=1.1.2",
+  "pydantic>=2.10.0",
+]
+
+[project.scripts]
+hukuk-mcp = "hukuk_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hukuk_mcp"]
+
+[tool.uv]
+package = true
+
+[dependency-groups]
+dev = ["pytest>=8.3.0", "pytest-asyncio>=0.25.0"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = [
+  "live: calls public government APIs (may be rate-limited)",
+]

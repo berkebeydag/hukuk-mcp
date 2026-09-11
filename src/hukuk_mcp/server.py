@@ -1,0 +1,573 @@
+"""Hukuk MCP sunucusu — Cursor stdio."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from fastmcp import FastMCP
+from pydantic import Field
+
+from hukuk_mcp.clients.anayasa import AnayasaClient
+from hukuk_mcp.clients.bedesten import BedestenClient
+from hukuk_mcp.clients.emsal import EmsalClient
+from hukuk_mcp.clients.karararama import KarararamaClient, split_resmi_id
+from hukuk_mcp.clients.kurumlar import KURUMLAR, KurumClient
+from hukuk_mcp.cache import DOC_TTL, SEARCH_TTL, doc_key, get as cache_get, put as cache_put, search_key
+from hukuk_mcp.constants import COURT_TYPES, MEVZUAT_TURLERI, resolve_birim
+from hukuk_mcp.dilekce.sablonlar import dilekce_taslagi as build_dilekce
+from hukuk_mcp.dilekce.uslup import combined_notes, list_samples, save_sample
+from hukuk_mcp.semantic import apply as semantic_apply
+from hukuk_mcp.semantic import detect_embedding
+from hukuk_mcp.udf.reader import read_udf_text
+from hukuk_mcp.udf.writer import docx_to_udf, markdown_to_udf, resolve_output
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+mcp = FastMCP(
+    name="Hukuk MCP",
+    instructions=(
+        "Türk hukuku araştırma ve dilekçe yardımcısı. "
+        "Önce search_* ile kimlik al, sonra get_* ile tam metin çek. "
+        "Arama listesi API sırasıyla (çoğunlukla tarih) gelir. "
+        "Sen kullanıcının sorusuna anlamca en yakın sonuçları seç ve öne al; "
+        "kelime birebir aynı olmasa da hukuki eş anlamlıları (ör. boşanma ≈ evlilik birliğinin sarsılması) bağla. "
+        "Listede olmayan esas/karar no uydurma. "
+        "Büyük metinler sayfalıdır — has_more ise page artır. "
+        "search_karar kaynak=hepsi ile Bedesten + resmi karararama. "
+        "Kurum kararları: search_kurum / get_kurum. "
+        "KİK için karar numarasını 2025/UH.II-1801 biçiminde yaz; "
+        "tam metin search_kurum document_id ile get_kurum. "
+        "Üretilen dilekçe hukuki tavsiye değildir; vekil göndermeden inceler."
+    ),
+)
+
+bedesten = BedestenClient()
+anayasa = AnayasaClient()
+emsal = EmsalClient()
+karararama = KarararamaClient()
+kurumlar = KurumClient()
+
+
+def _dump(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+async def _rank(query: str, items: list[dict[str, Any]], enabled: bool) -> list[dict[str, Any]]:
+    return await semantic_apply(query, items, enabled=enabled)
+
+
+@mcp.tool(
+    description="Mevzuat ara (kanun no, ad veya metin). Sonra mevzuat_id ile get_mevzuat_content kullan.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def search_mevzuat(
+    phrase: str = Field("", description="Metin içi arama. Boş bırakılabilir."),
+    mevzuat_adi: str = Field("", description="Başlık araması, örn. 'medenî kanun'."),
+    mevzuat_no: str = Field("", description="Kanun numarası, örn. 4721, 5237."),
+    mevzuat_tur: str = Field(
+        "",
+        description=f"Tür filtresi: {', '.join(MEVZUAT_TURLERI)}. Virgülle birden fazla.",
+    ),
+    tam_cumle: bool = Field(False, description="mevzuat_adi tam cümle eşleşsin."),
+    resmi_gazete_tarihi_start: str = Field("", description="RG başlangıç GG/AA/YYYY"),
+    resmi_gazete_tarihi_end: str = Field("", description="RG bitiş GG/AA/YYYY"),
+    resmi_gazete_sayisi: str = Field("", description="RG sayısı"),
+    page: int = Field(1, ge=1, description="Sayfa"),
+    semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
+) -> str:
+    result = await bedesten.search_mevzuat(
+        phrase=phrase,
+        mevzuat_adi=mevzuat_adi,
+        mevzuat_no=mevzuat_no,
+        mevzuat_tur=mevzuat_tur,
+        tam_cumle=tam_cumle,
+        resmi_gazete_tarihi_start=resmi_gazete_tarihi_start,
+        resmi_gazete_tarihi_end=resmi_gazete_tarihi_end,
+        resmi_gazete_sayisi=resmi_gazete_sayisi,
+        page=page,
+    )
+    query = phrase or mevzuat_adi or mevzuat_no
+    docs = result.get("documents")
+    if isinstance(docs, list) and query:
+        result["documents"] = await _rank(query, docs, semantik)
+    return _dump(result)
+
+
+@mcp.tool(
+    description="search_mevzuat'tan gelen mevzuat_id ile tam metin (sayfalı Markdown). Kanun numarası değil.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def get_mevzuat_content(
+    mevzuat_id: str = Field(..., description="search_mevzuat sonucu mevzuat_id"),
+    page: int = Field(1, ge=1, description="5000 karakterlik sayfa"),
+) -> str:
+    return _dump(await bedesten.get_mevzuat_content(mevzuat_id, page))
+
+
+@mcp.tool(
+    description="Bir mevzuat içinde madde bazında AND/OR/NOT araması. Büyük kanunlar için tam metin yerine bunu kullan.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def search_within_mevzuat(
+    mevzuat_id: str = Field(..., description="search_mevzuat sonucu mevzuat_id"),
+    keyword: str = Field(..., description='Örn. boşanma AND evlilik  veya  "boşanma davası"'),
+    case_sensitive: bool = Field(False, description="Büyük/küçük harf duyarlı"),
+    max_results: int = Field(25, ge=1, le=50, description="En fazla madde"),
+) -> str:
+    return _dump(
+        await bedesten.search_within(
+            mevzuat_id, keyword, case_sensitive=case_sensitive, max_results=max_results
+        )
+    )
+
+
+@mcp.tool(
+    description="Mevzuat içindekiler / madde ağacı.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def get_mevzuat_madde_tree(
+    mevzuat_id: str = Field(..., description="search_mevzuat sonucu mevzuat_id"),
+) -> str:
+    return _dump(await bedesten.get_madde_tree(mevzuat_id))
+
+
+@mcp.tool(
+    description="Kanun gerekçesi. search_mevzuat sonucundaki gerekce_id gerekir.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def get_mevzuat_gerekce(
+    gerekce_id: str = Field(..., description="search_mevzuat sonucu gerekce_id"),
+    page: int = Field(1, ge=1),
+) -> str:
+    return _dump(await bedesten.get_gerekce(gerekce_id, page))
+
+
+@mcp.tool(
+    description=(
+        "Yargıtay, Danıştay, yerel hukuk, istinaf (BAM), KYB kararı ara. "
+        "kaynak: bedesten | resmi | hepsi. Tam cümle için tırnak. Sonra get_karar."
+    ),
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def search_karar(
+    phrase: str = Field(..., description="Türkçe arama. Tam cümle için tırnak kullan."),
+    court_types: list[str] = Field(
+        default_factory=lambda: ["YARGITAYKARARI", "DANISTAYKARAR"],
+        description=f"Mahkeme türleri: {', '.join(COURT_TYPES)}",
+    ),
+    birim_adi: str = Field(
+        "ALL",
+        description="Daire: ALL, H1-H23, C1-C23, HGK, D1-D17, IDDK vb.",
+    ),
+    karar_tarihi_start: str = Field("", description="YYYY-MM-DD"),
+    karar_tarihi_end: str = Field("", description="YYYY-MM-DD"),
+    esas_no: str = Field("", description="Esas no, örn. 2024/1184"),
+    karar_no: str = Field("", description="Karar no, örn. 2024/7078"),
+    esas_yil: str = Field("", description="Esas yılı YYYY"),
+    karar_yil: str = Field("", description="Karar yılı YYYY"),
+    mevzuat_no: str = Field("", description="Danıştay detay: kanun numarası"),
+    mevzuat_adi: str = Field("", description="Danıştay detay: mevzuat adı"),
+    madde: str = Field("", description="Danıştay detay: madde no"),
+    page: int = Field(1, ge=1),
+    kaynak: str = Field(
+        "bedesten",
+        description="bedesten (Adalet), resmi (karararama.yargitay/danistay), hepsi (ikisi). 429 olunca resmiye düşer.",
+    ),
+    semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
+) -> str:
+    src = (kaynak or "bedesten").strip().lower()
+    if src not in {"bedesten", "resmi", "hepsi"}:
+        return _dump({"error": "kaynak bedesten, resmi veya hepsi olmalı."})
+    types = court_types or ["YARGITAYKARARI", "DANISTAYKARAR"]
+    skey = search_key(
+        phrase=phrase,
+        court_types=types,
+        birim_adi=birim_adi,
+        karar_tarihi_start=karar_tarihi_start,
+        karar_tarihi_end=karar_tarihi_end,
+        esas_no=esas_no,
+        karar_no=karar_no,
+        esas_yil=esas_yil,
+        karar_yil=karar_yil,
+        mevzuat_no=mevzuat_no,
+        mevzuat_adi=mevzuat_adi,
+        madde=madde,
+        page=page,
+        kaynak=src,
+    )
+    cached = cache_get(skey)
+    if cached:
+        return _dump(cached)
+    buckets: list[dict[str, Any]] = []
+    errors: list[Any] = []
+    notes: list[str] = []
+    used_resmi = src in {"resmi", "hepsi"}
+    if esas_no or karar_no or esas_yil or karar_yil or mevzuat_no or mevzuat_adi or madde:
+        if src == "bedesten":
+            used_resmi = True
+            notes.append("Esas/karar/mevzuat filtresi resmi karararama ile de arandı.")
+    if src in {"bedesten", "hepsi"}:
+        bed = await bedesten.search_karar(
+            phrase,
+            court_types=types,
+            birim_adi=birim_adi,
+            karar_tarihi_start=karar_tarihi_start,
+            karar_tarihi_end=karar_tarihi_end,
+            page=page,
+        )
+        if bed.get("error") == "rate_limit" and src == "bedesten":
+            used_resmi = True
+            notes.append("Bedesten 429; resmi karararama denendi.")
+            errors.append({"bedesten": bed.get("error")})
+        elif bed.get("error"):
+            errors.append({"bedesten": bed.get("error")})
+            if src == "bedesten":
+                used_resmi = True
+                notes.append("Bedesten hata; resmi karararama denendi.")
+        for item in bed.get("decisions") or []:
+            item = dict(item)
+            item.setdefault("kaynak", "bedesten")
+            buckets.append(item)
+    if used_resmi:
+        want_y = not types or "YARGITAYKARARI" in types
+        want_d = not types or "DANISTAYKARAR" in types
+        resmi_birim = resolve_birim(birim_adi) or "ALL"
+        if want_y:
+            y = await karararama.search_yargitay(
+                phrase,
+                birim_adi=resmi_birim,
+                page=page,
+                esas_no=esas_no,
+                karar_no=karar_no,
+                esas_yil=esas_yil,
+                karar_yil=karar_yil,
+                start_date=karar_tarihi_start,
+                end_date=karar_tarihi_end,
+            )
+            if y.get("error"):
+                errors.append({"yargitay_resmi": y.get("error")})
+            buckets.extend(y.get("decisions") or [])
+        if want_d:
+            d = await karararama.search_danistay(
+                phrase,
+                page=page,
+                daire="" if resmi_birim == "ALL" else resmi_birim,
+                esas_no=esas_no,
+                karar_no=karar_no,
+                esas_yil=esas_yil,
+                karar_yil=karar_yil,
+                mevzuat_no=mevzuat_no,
+                mevzuat_adi=mevzuat_adi,
+                madde=madde,
+                start_date=karar_tarihi_start,
+                end_date=karar_tarihi_end,
+            )
+            if d.get("error"):
+                errors.append({"danistay_resmi": d.get("error")})
+            buckets.extend(d.get("decisions") or [])
+    merged = _dedupe_karar(buckets)
+    ranked = await _rank(phrase, merged, semantik)
+    result: dict[str, Any] = {
+        "decisions": ranked,
+        "total": len(ranked),
+        "page": page,
+        "kaynak": "hepsi" if used_resmi and src == "bedesten" and ranked else src,
+        "searched_courts": types,
+    }
+    if notes:
+        result["note"] = " ".join(notes)
+    if errors:
+        result["partial_errors"] = errors
+    if ranked:
+        cache_put(skey, result, ttl=SEARCH_TTL)
+    return _dump(result)
+
+
+@mcp.tool(
+    description="Karar tam metni. search_karar document_id (bedesten veya yargitay:/danistay: önekli resmi id).",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def get_karar(
+    document_id: str = Field(..., description="search_karar document_id"),
+    page: int = Field(1, ge=1),
+) -> str:
+    prefix, _ = split_resmi_id(document_id)
+    ckey = doc_key("karar", f"{document_id}:{page}")
+    cached = cache_get(ckey)
+    if cached:
+        return _dump(cached)
+    if prefix in {"yargitay", "danistay"}:
+        result = await karararama.get_document(document_id, page)
+    else:
+        result = await bedesten.get_karar(document_id, page)
+    if not result.get("error"):
+        cache_put(ckey, result, ttl=DOC_TTL)
+    return _dump(result)
+
+
+@mcp.tool(
+    description="AYM ara. decision_type: bireysel_basvuru veya norm_denetimi. Sonuçtaki document_url ile get_aym.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def search_aym(
+    keywords: str = Field(..., description="Anahtar kelime, örn. ifade özgürlüğü"),
+    decision_type: str = Field(
+        "bireysel_basvuru",
+        description="bireysel_basvuru veya norm_denetimi",
+    ),
+    page: int = Field(1, ge=1),
+    semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
+) -> str:
+    result = await anayasa.search(keywords, decision_type=decision_type, page=page)
+    docs = result.get("decisions")
+    if isinstance(docs, list):
+        result["decisions"] = await _rank(keywords, docs, semantik)
+    return _dump(result)
+
+
+@mcp.tool(
+    description="AYM karar tam metni. search_aym'den gelen document_url.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def get_aym(
+    document_url: str = Field(..., description="search_aym document_url"),
+    page: int = Field(1, ge=1),
+) -> str:
+    return _dump(await anayasa.get_document(document_url, page))
+
+
+@mcp.tool(
+    description="UYAP Emsal kamu emsal kararı ara (kişisel UYAP dosyası değil).",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def search_emsal(
+    keyword: str = Field(..., description="Anahtar kelime"),
+    page: int = Field(1, ge=1),
+    start_date: str = Field("", description="GG.AA.YYYY"),
+    end_date: str = Field("", description="GG.AA.YYYY"),
+    esas_yil: str = Field("", description="Esas yılı"),
+    karar_yil: str = Field("", description="Karar yılı"),
+    semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
+) -> str:
+    result = await emsal.search(
+        keyword,
+        page=page,
+        start_date=start_date,
+        end_date=end_date,
+        esas_yil=esas_yil,
+        karar_yil=karar_yil,
+    )
+    docs = result.get("decisions")
+    if isinstance(docs, list):
+        result["decisions"] = await _rank(keyword, docs, semantik)
+    return _dump(result)
+
+
+@mcp.tool(
+    description="Emsal karar tam metni. search_emsal id alanı.",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def get_emsal(
+    decision_id: str = Field(..., description="search_emsal id"),
+    page: int = Field(1, ge=1),
+) -> str:
+    return _dump(await emsal.get_document(decision_id, page))
+
+
+@mcp.tool(
+    description=(
+        "Kurum kararı ara. kurum: kik, rekabet, sayistay, kvkk, bddk, btk, gib, "
+        "sigorta_tahkim, uyusmazlik. KİK: karar_no=2025/UH.II-1801 veya phrase'e "
+        "aynı numarayı / Karar Metni ifadesini yaz. Sonra get_kurum."
+    ),
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def search_kurum(
+    kurum: str = Field(..., description=f"Kurum kodu: {', '.join(KURUMLAR)}"),
+    phrase: str = Field(..., description="Arama metni"),
+    page: int = Field(1, ge=1),
+    karar_turu: str = Field(
+        "",
+        description="KİK: uyusmazlik/duzenleyici/mahkeme. Sayıştay: genel_kurul/temyiz/daire.",
+    ),
+    extra: str = Field("", description="GİB için ek kanun no."),
+    karar_no: str = Field("", description="KİK karar no, örn. 2025/UH.II-1801"),
+    semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
+) -> str:
+    result = await kurumlar.search(
+        kurum, phrase, page=page, karar_turu=karar_turu, extra=extra, karar_no=karar_no
+    )
+    docs = result.get("documents")
+    if isinstance(docs, list):
+        result["documents"] = await _rank(phrase, docs, semantik)
+    return _dump(result)
+
+
+@mcp.tool(
+    description="Kurum kararı tam metni. search_kurum document_id (kurum:id veya URL).",
+    annotations={"readOnlyHint": True, "openWorldHint": True},
+)
+async def get_kurum(
+    kurum: str = Field(..., description=f"Kurum kodu: {', '.join(KURUMLAR)}"),
+    document_id: str = Field(..., description="search_kurum document_id"),
+    page: int = Field(1, ge=1),
+) -> str:
+    return _dump(await kurumlar.get(kurum, document_id, page))
+
+
+@mcp.tool(
+    description="Bedesten, AYM, Emsal, resmi karararama ve kurum JSON API sağlık kontrolü.",
+    annotations={"readOnlyHint": True, "idempotentHint": True},
+)
+async def check_kaynaklar() -> str:
+    embed = await detect_embedding()
+    results = {
+        "bedesten": await bedesten.health(),
+        "anayasa": await anayasa.health(),
+        "emsal": await emsal.health(),
+        "karararama": await karararama.health(),
+        "kurumlar": await kurumlar.health(),
+        "embedding": (
+            {"status": "ready", "base": embed[0], "model": embed[1], "kind": embed[2]}
+            if embed
+            else {
+                "status": "lexical",
+                "note": "Ollama yok. Yerel vektör için: ollama pull nomic-embed-text",
+            }
+        ),
+    }
+    return _dump(results)
+
+
+@mcp.tool(
+    description="Markdown metni yerel .udf dosyasına yazar (UYAP Editor'de açılır, imzasız). Kalın/italik/tablo korunur.",
+)
+async def udf_yaz(
+    markdown: str = Field(..., description="Dilekçe metni (Markdown)."),
+    filename: str = Field("dilekce.udf", description="Dosya adı veya tam yol"),
+    output_dir: str = Field("", description="Klasör. Boşsa ./cikti"),
+) -> str:
+    path = resolve_output(filename, output_dir)
+    written = markdown_to_udf(markdown, path)
+    return _dump(
+        {
+            "path": str(written.resolve()),
+            "uyari": "İmzasız UDF. UYAP Editor'de açıp kontrol edin; hukuki tavsiye değildir.",
+        }
+    )
+
+
+@mcp.tool(
+    description="Yerel .udf dosyasını Markdown olarak okur (eski dilekçeyi modele göstermek için).",
+    annotations={"readOnlyHint": True},
+)
+async def udf_oku(
+    path: str = Field(..., description="UDF dosya yolu"),
+) -> str:
+    try:
+        text = read_udf_text(path)
+    except Exception as exc:
+        return _dump({"error": str(exc)})
+    return _dump({"path": path, "markdown": text})
+
+
+@mcp.tool(
+    name="docx_to_udf",
+    description="Word (.docx) dosyasını yerel .udf dosyasına çevirir; kalın, italik, tablo ve girinti korunur.",
+)
+async def convert_docx_to_udf(
+    docx_path: str = Field(..., description="Kaynak .docx yolu"),
+    filename: str = Field("", description="Hedef .udf adı. Boşsa aynı isim."),
+    output_dir: str = Field("", description="Klasör. Boşsa ./cikti"),
+) -> str:
+    from pathlib import Path
+
+    src = Path(docx_path)
+    if not src.exists():
+        return _dump({"error": f"docx bulunamadı: {docx_path}"})
+    name = filename or (src.stem + ".udf")
+    path = resolve_output(name, output_dir)
+    try:
+        written = docx_to_udf(src, path)
+    except Exception as exc:
+        return _dump({"error": str(exc)})
+    return _dump({"path": str(written.resolve())})
+
+
+@mcp.tool(
+    description="Yerel UDF/DOCX/MD dilekçeyi üslup örneği olarak kaydeder (./uslup).",
+)
+async def uslup_kaydet(
+    path: str = Field(..., description="Örnek dilekçe yolu (.udf, .docx, .md, .txt)"),
+    etiket: str = Field("", description="Kısa etiket, örn. 'aile cevap'"),
+    klasor: str = Field("", description="Üslup klasörü. Boşsa ./uslup"),
+) -> str:
+    return _dump(save_sample(path, label=etiket, folder=klasor))
+
+
+@mcp.tool(
+    description="Kayıtlı üslup örneklerini listeler.",
+    annotations={"readOnlyHint": True},
+)
+async def uslup_liste(
+    klasor: str = Field("", description="Üslup klasörü. Boşsa ./uslup"),
+) -> str:
+    return _dump(list_samples(klasor))
+
+
+@mcp.tool(
+    description=(
+        "Dilekçe iskeleti döner (dava, cevap, islah, istinaf, temyiz, icra_itiraz). "
+        "uslup=true ise kayıtlı örneklerin üslubu eklenir. Asıl metni sen yaz; udf_yaz ile kaydet."
+    ),
+)
+async def dilekce_taslagi(
+    tur: str = Field(..., description="dava | cevap | islah | istinaf | temyiz | icra_itiraz"),
+    mahkeme: str = Field("", description="Mahkeme adı"),
+    davaci: str = Field("", description="Davacı / talep eden"),
+    davali: str = Field("", description="Davalı / karşı taraf"),
+    konu: str = Field("", description="Kısa konu"),
+    dosya_no: str = Field("", description="Esas no"),
+    uslup: bool = Field(True, description="Kayıtlı yerel örneklerin üslubunu ekle."),
+    uslup_klasor: str = Field("", description="Üslup klasörü. Boşsa ./uslup"),
+) -> str:
+    notes = combined_notes(uslup_klasor) if uslup else ""
+    return _dump(
+        build_dilekce(
+            tur,
+            mahkeme=mahkeme,
+            davaci=davaci,
+            davali=davali,
+            konu=konu,
+            dosya_no=dosya_no,
+            uslup_notlari=notes,
+        )
+    )
+
+
+def _dedupe_karar(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[Any, ...]] = set()
+    out: list[dict[str, Any]] = []
+    for item in items:
+        key = (
+            str(item.get("esas_no") or "").strip(),
+            str(item.get("karar_no") or "").strip(),
+            str(item.get("daire") or "").strip(),
+        )
+        if key != ("", "", "") and key in seen:
+            continue
+        if key != ("", "", ""):
+            seen.add(key)
+        out.append(item)
+    return out
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()
