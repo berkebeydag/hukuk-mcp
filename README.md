@@ -153,6 +153,35 @@ Yerel klasörle Cursor:
 
 Karar numarası uydurulmaz: önce `search_*`, sonra `get_*`. UDF imzasızdır.
 
+## Semantik sıralama (isteğe bağlı — OpenCode Go)
+
+**Anahtar yoksa eski haliyle çalışır:** kamu API + kelime (lexical) sıralama. Codex/Claude zaten listedeki sonuçları anlamca seçebilir.
+
+**`OPENCODE_API_KEY` varsa ekstra:** sonuçlar chat’e gitmeden önce Muse Spark 1.3 Contributor ile yeniden sıralanır; dolu/hata olursa DeepSeek V4.1 Flash. Yerel model gerekmez.
+
+Cursor MCP örneği (`env` ekleyerek):
+
+```json
+"env": {
+  "OPENCODE_API_KEY": "sk-...",
+  "OPENCODE_BASE_URL": "https://opencode.ai/zen/go/v1",
+  "RERANK_MODEL": "muse-spark-1.3-contributor",
+  "RERANK_FALLBACK_MODEL": "deepseek-v4.1-flash"
+}
+```
+
+Codex `config.toml`:
+
+```toml
+[mcp_servers.hukuk.env]
+OPENCODE_API_KEY = "sk-..."
+OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
+RERANK_MODEL = "muse-spark-1.3-contributor"
+RERANK_FALLBACK_MODEL = "deepseek-v4.1-flash"
+```
+
+Muse Contributor, OpenCode koşullarına göre prompt’ları eğitimde kullanabilir. Bu, milyonlarca kararlık özel indeksin yerine geçmez.
+
 ## Sınırlar
 
 Kamu sitelerinin hız limitine uyulur. Özel indeks yoktur. KİK ekapv2 AES anahtarı kopyalanmaz (kamu EKAP formu). Sayıştay HTTPS bazı ağlarda TLS reset verir; tarayıcı linki döner.

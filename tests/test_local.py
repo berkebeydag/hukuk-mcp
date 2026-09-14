@@ -9,7 +9,7 @@ from hukuk_mcp.constants import split_esas_karar
 from hukuk_mcp.dilekce.sablonlar import dilekce_taslagi
 from hukuk_mcp.dilekce.uslup import extract_notes, save_sample
 from hukuk_mcp.markdown_util import match_boolean, paginate, split_maddeler
-from hukuk_mcp.semantic import rerank, score_text
+from hukuk_mcp.semantic import _parse_order, rerank, score_text
 from hukuk_mcp.udf.reader import read_udf_text
 from hukuk_mcp.udf.writer import build_content_xml, docx_to_udf, markdown_to_blocks, markdown_to_udf
 
@@ -104,6 +104,12 @@ def test_semantic_rerank():
     ranked = rerank("boşanma nafaka", items)
     assert ranked[0]["baslik"].startswith("boşanma")
     assert score_text("boşanma", "boşanma davası") > score_text("boşanma", "ticaret sicili")
+
+
+def test_parse_llm_order():
+    assert _parse_order("İşte sıra: [2, 1, 3]", 3) == [2, 1, 3]
+    assert _parse_order("[2, 1]", 3) == [2, 1, 3]
+    assert _parse_order("anlamsız", 3) is None
 
 
 def test_split_esas_karar():

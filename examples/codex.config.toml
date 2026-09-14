@@ -6,3 +6,10 @@ args = [
   "hukuk-mcp"
 ]
 startup_timeout_sec = 45
+
+# İsteğe bağlı — OpenCode Go semantik (yoksa lexical / host model yeter):
+# [mcp_servers.hukuk.env]
+# OPENCODE_API_KEY = "sk-..."
+# OPENCODE_BASE_URL = "https://opencode.ai/zen/go/v1"
+# RERANK_MODEL = "muse-spark-1.3-contributor"
+# RERANK_FALLBACK_MODEL = "deepseek-v4.1-flash"

@@ -10,3 +10,7 @@ Repo: https://github.com/berkebeydag/hukuk-mcp
 | `opencode.json` | OpenCode |
 
 Ön koşul: [uv](https://docs.astral.sh/uv/).
+
+Varsayılan kurulumda API anahtarı gerekmez. OpenCode Go semantik sıralama için README’deki isteğe bağlı `env` alanını ekleyin.
+
+Güncelleme: `uvx --refresh --from git+https://github.com/berkebeydag/hukuk-mcp.git hukuk-mcp` sonra istemciyi yeniden başlatın. `check_kaynaklar` → `version` alanına bakın.

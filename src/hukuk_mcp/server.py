@@ -9,6 +9,7 @@ from typing import Any
 from fastmcp import FastMCP
 from pydantic import Field
 
+from hukuk_mcp import __version__
 from hukuk_mcp.clients.anayasa import AnayasaClient
 from hukuk_mcp.clients.bedesten import BedestenClient
 from hukuk_mcp.clients.emsal import EmsalClient
@@ -19,7 +20,7 @@ from hukuk_mcp.constants import COURT_TYPES, MEVZUAT_TURLERI, resolve_birim
 from hukuk_mcp.dilekce.sablonlar import dilekce_taslagi as build_dilekce
 from hukuk_mcp.dilekce.uslup import combined_notes, list_samples, save_sample
 from hukuk_mcp.semantic import apply as semantic_apply
-from hukuk_mcp.semantic import detect_embedding
+from hukuk_mcp.semantic import detect_embedding, detect_llm_rerank, llm_rerank_models
 from hukuk_mcp.udf.reader import read_udf_text
 from hukuk_mcp.udf.writer import docx_to_udf, markdown_to_udf, resolve_output
 
@@ -424,18 +425,33 @@ async def get_kurum(
 )
 async def check_kaynaklar() -> str:
     embed = await detect_embedding()
+    llm = detect_llm_rerank()
     results = {
+        "version": __version__,
         "bedesten": await bedesten.health(),
         "anayasa": await anayasa.health(),
         "emsal": await emsal.health(),
         "karararama": await karararama.health(),
         "kurumlar": await kurumlar.health(),
+        "llm_rerank": (
+            {
+                "status": "ready",
+                "base": llm[0],
+                "models": llm_rerank_models(),
+                "note": "Önce Muse Spark 1.3; dolu/hata olursa DeepSeek V4.1 Flash",
+            }
+            if llm
+            else {
+                "status": "off",
+                "note": "OPENCODE_API_KEY (.env veya MCP env) ile açılır",
+            }
+        ),
         "embedding": (
             {"status": "ready", "base": embed[0], "model": embed[1], "kind": embed[2]}
             if embed
             else {
-                "status": "lexical",
-                "note": "Ollama yok. Yerel vektör için: ollama pull nomic-embed-text",
+                "status": "optional",
+                "note": "Vektör yoksa LLM rerank veya lexical kullanılır",
             }
         ),
     }
