@@ -49,6 +49,46 @@ def test_udf_roundtrip(tmp_path: Path):
     assert "Davacı talep eder" in text
 
 
+def test_dilekce_atif_slotlama():
+    from hukuk_mcp.dilekce.atiflar import inject_atiflar, format_mevzuat_atiflari
+
+    body = """HUKUKİ SEBEPLER
+---------------
+[placeholder]
+
+DELİLLER
+--------
+1. [ ]
+"""
+    out = inject_atiflar(
+        body,
+        mevzuat=[{"madde_no": "166", "baslik": "Boşanma", "excerpt": "Evlilik birliği...", "mevzuat_id": "1"}],
+        karar=[
+            {
+                "daire": "2. HD",
+                "esas_no": "2023/1",
+                "karar_no": "2024/2",
+                "excerpt": "Boşanmaya karar...",
+                "document_id": "abc",
+            }
+        ],
+    )
+    assert "Madde 166" in out
+    assert "İÇTİHAT" in out
+    assert "2023/1" in out
+    assert "Evlilik birliği" in out
+    drafted = dilekce_taslagi(
+        "dava",
+        konu="Boşanma",
+        atif_mevzuat=[{"madde_no": "166", "baslik": "TMK", "excerpt": "x"}],
+        atif_karar=[{"esas_no": "1", "karar_no": "2", "daire": "HD"}],
+    )
+    assert drafted["atiflar_yerlestirildi"] is True
+    assert "Madde 166" in drafted["markdown"]
+    assert "İÇTİHAT" in drafted["markdown"]
+    assert format_mevzuat_atiflari([]) == ""
+
+
 def test_dilekce_taslagi():
     result = dilekce_taslagi(
         "dava",

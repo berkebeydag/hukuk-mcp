@@ -17,6 +17,7 @@ from hukuk_mcp.clients.karararama import KarararamaClient, split_resmi_id
 from hukuk_mcp.clients.kurumlar import KURUMLAR, KurumClient
 from hukuk_mcp.cache import DOC_TTL, SEARCH_TTL, doc_key, get as cache_get, put as cache_put, search_key
 from hukuk_mcp.constants import COURT_TYPES, MEVZUAT_TURLERI, resolve_birim
+from hukuk_mcp.dilekce.atiflar import normalize_karar_hit, normalize_mevzuat_hit, parse_atif_list
 from hukuk_mcp.dilekce.sablonlar import dilekce_taslagi as build_dilekce
 from hukuk_mcp.dilekce.uslup import combined_notes, list_samples, save_sample
 from hukuk_mcp.semantic import apply as semantic_apply
@@ -41,8 +42,10 @@ mcp = FastMCP(
         "Kurum kararları: search_kurum / get_kurum. "
         "KİK için karar numarasını 2025/UH.II-1801 biçiminde yaz; "
         "tam metin search_kurum document_id ile get_kurum. "
-        "Dilekçe: önce dilekce_taslagi çağır; dönen markdown iskeletini ve yazim_rehberi kurallarını uygula; "
+        "Dilekçe: önce dilekce_taslagi çağır (gerekirse arastir=true ile madde/karar slotlansın); "
+        "dönen markdown iskeletini ve yazim_rehberi kurallarını uygula; "
         "yer tutucuları doldur, açıklamaları numaralı ve ayrıntılı yaz, uydurma madde/karar yazma; "
+        "HUKUKİ SEBEPLER / İÇTİHAT doluysa yalnızca bunları kullan; "
         "bitince udf_yaz ile kaydetmeyi teklif et. "
         "Üretilen dilekçe hukuki tavsiye değildir; vekil göndermeden inceler."
     ),
@@ -539,10 +542,10 @@ async def uslup_liste(
 
 @mcp.tool(
     description=(
-        "Tür bazlı dilekçe iskeleti + yazim_rehberi döner "
-        "(dava, cevap, islah, istinaf, temyiz, icra_itiraz). "
-        "İskeleti doldurup ayrıntılı metin yaz; uslup=true ise yerel örnek üslubu eklenir. "
-        "Bitince udf_yaz ile kaydet."
+        "Tür bazlı dilekçe iskeleti + yazim_rehberi. "
+        "arastir=true ise konu/sorguyla mevzuat+karar arar ve HUKUKİ SEBEPLER / İÇTİHAT'a yerleştirir. "
+        "Elle atıf için atif_mevzuat_json / atif_karar_json verilebilir. "
+        "İskeleti doldur; bitince udf_yaz."
     ),
 )
 async def dilekce_taslagi(
@@ -557,26 +560,147 @@ async def dilekce_taslagi(
     icra_dairesi: str = Field("", description="İcra itirazında daire adı"),
     takip_no: str = Field("", description="İcra takip / dosya no"),
     karar_ozeti: str = Field("", description="İstinaf/temyizde karar künyesi"),
+    arastir: bool = Field(
+        False,
+        description="True ise mevzuat+karar ara ve şablona otomatik yerleştir.",
+    ),
+    arastirma_sorgusu: str = Field(
+        "",
+        description="Arama metni. Boşsa konu kullanılır.",
+    ),
+    max_mevzuat: int = Field(3, ge=0, le=8, description="Kaç madde atfı"),
+    max_karar: int = Field(3, ge=0, le=8, description="Kaç karar atfı"),
+    karar_ozet_cek: bool = Field(
+        True,
+        description="İlk kararlar için kısa metin özeti çek (daha yavaş).",
+    ),
+    atif_mevzuat_json: str = Field(
+        "",
+        description='Elle mevzuat atıfları JSON listesi: [{"madde_no","baslik","excerpt","mevzuat_id"}]',
+    ),
+    atif_karar_json: str = Field(
+        "",
+        description='Elle karar atıfları JSON: [{"daire","esas_no","karar_no","excerpt","document_id"}]',
+    ),
     uslup: bool = Field(True, description="Kayıtlı yerel örneklerin üslubunu ekle."),
     uslup_klasor: str = Field("", description="Üslup klasörü. Boşsa ./uslup"),
 ) -> str:
     notes = combined_notes(uslup_klasor) if uslup else ""
-    return _dump(
-        build_dilekce(
-            tur,
-            mahkeme=mahkeme,
-            davaci=davaci,
-            davali=davali,
-            konu=konu,
-            dosya_no=dosya_no,
-            vekil=vekil,
-            ekler=ekler,
-            icra_dairesi=icra_dairesi,
-            takip_no=takip_no,
-            karar_ozeti=karar_ozeti,
-            uslup_notlari=notes,
+    mev_list = parse_atif_list(atif_mevzuat_json)
+    kar_list = parse_atif_list(atif_karar_json)
+    arastirma_meta: dict[str, Any] = {"arastirildi": False}
+
+    query = (arastirma_sorgusu or konu or "").strip()
+    if arastir and query:
+        found_m, found_k, arastirma_meta = await _arastir_atiflar(
+            query,
+            max_mevzuat=max_mevzuat,
+            max_karar=max_karar,
+            karar_ozet_cek=karar_ozet_cek,
         )
+        if not mev_list:
+            mev_list = found_m
+        if not kar_list:
+            kar_list = found_k
+
+    result = build_dilekce(
+        tur,
+        mahkeme=mahkeme,
+        davaci=davaci,
+        davali=davali,
+        konu=konu,
+        dosya_no=dosya_no,
+        vekil=vekil,
+        ekler=ekler,
+        icra_dairesi=icra_dairesi,
+        takip_no=takip_no,
+        karar_ozeti=karar_ozeti,
+        uslup_notlari=notes,
+        atif_mevzuat=mev_list,
+        atif_karar=kar_list,
     )
+    if "error" not in result:
+        result["arastirma"] = arastirma_meta
+        result["atif_mevzuat"] = mev_list
+        result["atif_karar"] = kar_list
+    return _dump(result)
+
+
+async def _arastir_atiflar(
+    query: str,
+    *,
+    max_mevzuat: int,
+    max_karar: int,
+    karar_ozet_cek: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    meta: dict[str, Any] = {"arastirildi": True, "sorgu": query, "uyarilar": []}
+    mev_out: list[dict[str, Any]] = []
+    kar_out: list[dict[str, Any]] = []
+
+    if max_mevzuat > 0:
+        try:
+            mres = await bedesten.search_mevzuat(phrase=query, mevzuat_adi=query)
+            docs = mres.get("documents") or []
+            if isinstance(docs, list) and docs:
+                docs = await _rank(query, docs, True)
+            for doc in (docs or [])[:3]:
+                if len(mev_out) >= max_mevzuat:
+                    break
+                mid = str(doc.get("mevzuat_id") or "")
+                adi = str(doc.get("mevzuat_adi") or doc.get("title") or "")
+                if mid:
+                    within = await bedesten.search_within(mid, query, max_results=max_mevzuat)
+                    matches = within.get("matches") or []
+                    if matches:
+                        for hit in matches:
+                            if len(mev_out) >= max_mevzuat:
+                                break
+                            row = normalize_mevzuat_hit(hit, mevzuat_adi=adi)
+                            row["mevzuat_id"] = mid
+                            mev_out.append(row)
+                    elif adi:
+                        mev_out.append(
+                            normalize_mevzuat_hit(
+                                {"baslik": adi, "mevzuat_id": mid, "excerpt": ""},
+                                mevzuat_adi=adi,
+                            )
+                        )
+                elif adi:
+                    mev_out.append(normalize_mevzuat_hit({"baslik": adi}, mevzuat_adi=adi))
+            if mres.get("error"):
+                meta["uyarilar"].append(f"mevzuat: {mres.get('error')}")
+        except Exception as exc:
+            meta["uyarilar"].append(f"mevzuat: {exc}")
+
+    if max_karar > 0:
+        try:
+            kres = await bedesten.search_karar(
+                query,
+                court_types=["YARGITAYKARARI", "DANISTAYKARAR"],
+            )
+            decisions = kres.get("decisions") or []
+            if isinstance(decisions, list) and decisions:
+                decisions = await _rank(query, decisions, True)
+            for dec in (decisions or [])[:max_karar]:
+                excerpt = ""
+                doc_id = str(dec.get("document_id") or "")
+                if karar_ozet_cek and doc_id and len(kar_out) < 2:
+                    try:
+                        full = await bedesten.get_karar(doc_id, page=1)
+                        excerpt = str(full.get("content") or "")[:700]
+                        if full.get("error"):
+                            meta["uyarilar"].append(f"karar {doc_id}: {full.get('error')}")
+                    except Exception as exc:
+                        meta["uyarilar"].append(f"karar ozet: {exc}")
+                kar_out.append(normalize_karar_hit(dec, excerpt=excerpt))
+            if kres.get("error"):
+                meta["uyarilar"].append(f"karar: {kres.get('error')}")
+        except Exception as exc:
+            meta["uyarilar"].append(f"karar: {exc}")
+
+    meta["mevzuat_bulunan"] = len(mev_out)
+    meta["karar_bulunan"] = len(kar_out)
+    return mev_out, kar_out, meta
 
 
 def _dedupe_karar(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

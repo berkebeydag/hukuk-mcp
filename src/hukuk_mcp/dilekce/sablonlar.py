@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from hukuk_mcp.dilekce.atiflar import inject_atiflar, parse_atif_list
+
 TUR_ETIKET = {
     "dava": "DAVA DİLEKÇESİ",
     "cevap": "CEVAP DİLEKÇESİ",
@@ -27,7 +29,8 @@ _ALIASES = {
 _ORTAK_REHBER = [
     "Şablon iskeletini koru; başlık/taraflar/konu/açıklamalar/hukuki sebepler/deliller/sonuç-talep/imza sırasını bozma.",
     "Olayları tarih sırasıyla, somut ve eksiksiz anlat; kısa madde işaretleriyle yetinme — her madde 2–6 cümle olsun.",
-    "Mevzuat maddesini search_mevzuat / get_mevzuat_content ile doğrula; uydurma madde yazma.",
+    "Mevzuat maddesini search_mevzuat / get_mevzuat_content ile doğrula; uydurma madde yazma. "
+    "Şablonda HUKUKİ SEBEPLER / İÇTİHAT doluysa yalnızca bunları kullan.",
     "İçtihatta yalnızca search_karar / get_karar ile bulunan esas ve karar nosunu yaz; yoksa 'araştırılacak' de, uydurma.",
     "Delilleri iddia/savunma ile eşleştir (hangi belge hangi olguyu ispatlar).",
     "SONUÇ VE TALEP net, numaralı ve uygulanabilir olsun; 'arz ederim' kapanışını kullan.",
@@ -385,6 +388,8 @@ def dilekce_taslagi(
     takip_no: str = "",
     karar_ozeti: str = "",
     uslup_notlari: str = "",
+    atif_mevzuat: list[dict[str, Any]] | str | None = None,
+    atif_karar: list[dict[str, Any]] | str | None = None,
 ) -> dict[str, Any]:
     key = _normalize_tur(tur)
     if not key:
@@ -413,11 +418,22 @@ def dilekce_taslagi(
         konu=konu or title.title(),
         ekstra_ust=ekstra,
     )
-    # İcra'da mahkeme satırı yerine icra dairesi vurgusu
     if key == "icra_itiraz" and not mahkeme.strip():
         header = header.replace("[MAHKEME ADI]", icra_dairesi or "[İCRA DAİRESİ / MAHKEME]")
 
     body, bolumler = _body_for_tur(key)
+    mev_list = parse_atif_list(atif_mevzuat)
+    kar_list = parse_atif_list(atif_karar)
+    if mev_list or kar_list:
+        body = inject_atiflar(body, mevzuat=mev_list, karar=kar_list)
+        if "ictihat" not in bolumler and kar_list:
+            # deliller öncesi
+            if "deliller" in bolumler:
+                i = bolumler.index("deliller")
+                bolumler = bolumler[:i] + ["ictihat"] + bolumler[i:]
+            else:
+                bolumler = list(bolumler) + ["ictihat"]
+
     markdown = (
         f"{header}"
         f"**{title}**\n\n"
@@ -434,10 +450,27 @@ def dilekce_taslagi(
         )
 
     rehber = list(_ORTAK_REHBER) + list(_TUR_REHBER.get(key, []))
+    if mev_list or kar_list:
+        rehber = [
+            "Şablondaki HUKUKİ SEBEPLER ve İÇTİHAT MCP atıflarıyla dolduruldu; "
+            "yalnızca bunları kullan, yeni esas/karar/madde uydurma.",
+            *rehber,
+        ]
     uyari = (
         f"{title} taslağıdır. Göndermeden önce vekil inceler. "
         "Bu metin hukuki tavsiye değildir. Atıflar MCP araçlarıyla doğrulanmalıdır."
     )
+    talimat = (
+        "Bu iskeleti doldur: yer tutucuları ([…]) kaldır, her bölümü detaylandır, "
+        "yazim_rehberi kurallarına uy, uydurma esas/karar/madde yazma. "
+        "Bitince udf_yaz ile kaydetmeyi teklif et."
+    )
+    if mev_list or kar_list:
+        talimat = (
+            "Araştırma atıfları şablona yerleştirildi. Olayları ve sonucu yazarken "
+            "HUKUKİ SEBEPLER / İÇTİHAT bloklarındaki künye ve özetleri kullan; "
+            "listede olmayan atıf ekleme. " + talimat
+        )
     return {
         "tur": key,
         "baslik": title,
@@ -446,9 +479,8 @@ def dilekce_taslagi(
         "uslup_uygulandi": bool(uslup_notlari.strip()),
         "bolumler": bolumler,
         "yazim_rehberi": rehber,
-        "talimat": (
-            "Bu iskeleti doldur: yer tutucuları ([…]) kaldır, her bölümü detaylandır, "
-            "yazim_rehberi kurallarına uy, uydurma esas/karar/madde yazma. "
-            "Bitince udf_yaz ile kaydetmeyi teklif et."
-        ),
+        "talimat": talimat,
+        "atif_mevzuat_adet": len(mev_list),
+        "atif_karar_adet": len(kar_list),
+        "atiflar_yerlestirildi": bool(mev_list or kar_list),
     }
