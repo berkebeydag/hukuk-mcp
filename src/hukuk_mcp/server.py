@@ -41,6 +41,9 @@ mcp = FastMCP(
         "Kurum kararları: search_kurum / get_kurum. "
         "KİK için karar numarasını 2025/UH.II-1801 biçiminde yaz; "
         "tam metin search_kurum document_id ile get_kurum. "
+        "Dilekçe: önce dilekce_taslagi çağır; dönen markdown iskeletini ve yazim_rehberi kurallarını uygula; "
+        "yer tutucuları doldur, açıklamaları numaralı ve ayrıntılı yaz, uydurma madde/karar yazma; "
+        "bitince udf_yaz ile kaydetmeyi teklif et. "
         "Üretilen dilekçe hukuki tavsiye değildir; vekil göndermeden inceler."
     ),
 )
@@ -536,8 +539,10 @@ async def uslup_liste(
 
 @mcp.tool(
     description=(
-        "Dilekçe iskeleti döner (dava, cevap, islah, istinaf, temyiz, icra_itiraz). "
-        "uslup=true ise kayıtlı örneklerin üslubu eklenir. Asıl metni sen yaz; udf_yaz ile kaydet."
+        "Tür bazlı dilekçe iskeleti + yazim_rehberi döner "
+        "(dava, cevap, islah, istinaf, temyiz, icra_itiraz). "
+        "İskeleti doldurup ayrıntılı metin yaz; uslup=true ise yerel örnek üslubu eklenir. "
+        "Bitince udf_yaz ile kaydet."
     ),
 )
 async def dilekce_taslagi(
@@ -545,8 +550,13 @@ async def dilekce_taslagi(
     mahkeme: str = Field("", description="Mahkeme adı"),
     davaci: str = Field("", description="Davacı / talep eden"),
     davali: str = Field("", description="Davalı / karşı taraf"),
-    konu: str = Field("", description="Kısa konu"),
+    konu: str = Field("", description="Kısa konu / hukuki nitelendirme"),
     dosya_no: str = Field("", description="Esas no"),
+    vekil: str = Field("", description="Vekil ad soyad, baro, sicil"),
+    ekler: str = Field("", description="Ek listesi; satır veya ; ile ayır"),
+    icra_dairesi: str = Field("", description="İcra itirazında daire adı"),
+    takip_no: str = Field("", description="İcra takip / dosya no"),
+    karar_ozeti: str = Field("", description="İstinaf/temyizde karar künyesi"),
     uslup: bool = Field(True, description="Kayıtlı yerel örneklerin üslubunu ekle."),
     uslup_klasor: str = Field("", description="Üslup klasörü. Boşsa ./uslup"),
 ) -> str:
@@ -559,6 +569,11 @@ async def dilekce_taslagi(
             davali=davali,
             konu=konu,
             dosya_no=dosya_no,
+            vekil=vekil,
+            ekler=ekler,
+            icra_dairesi=icra_dairesi,
+            takip_no=takip_no,
+            karar_ozeti=karar_ozeti,
             uslup_notlari=notes,
         )
     )

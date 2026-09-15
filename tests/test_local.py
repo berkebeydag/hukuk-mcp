@@ -56,10 +56,21 @@ def test_dilekce_taslagi():
         davaci="A",
         davali="B",
         konu="Boşanma",
+        vekil="Av. Test",
     )
     assert result["tur"] == "dava"
     assert "Ankara 5. Aile Mahkemesi" in result["markdown"]
     assert "SONUÇ VE TALEP" in result["markdown"]
+    assert "EKLER" in result["markdown"]
+    assert "arz ederim" in result["markdown"].lower()
+    assert "yazim_rehberi" in result
+    assert len(result["yazim_rehberi"]) >= 5
+    cevap = dilekce_taslagi("cevap", mahkeme="X")
+    assert "kabul / kısmen kabul / red" in cevap["markdown"].lower() or "KABUL" in cevap["markdown"].upper() or "kabul" in cevap["markdown"]
+    assert "ön itiraz" in cevap["markdown"].lower() or "Ön itiraz" in cevap["markdown"]
+    icra = dilekce_taslagi("icra_itiraz", icra_dairesi="Ankara 1. İcra", takip_no="2024/1")
+    assert "İcra Dairesi" in icra["markdown"]
+    assert "2024/1" in icra["markdown"]
     bad = dilekce_taslagi("olmayan")
     assert "error" in bad
 

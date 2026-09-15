@@ -50,21 +50,43 @@ def extract_notes(text: str) -> dict[str, Any]:
     has_tc = any(ln.replace(".", "").strip() == "T.C." or ln.strip().startswith("T.C.") for ln in nonempty[:8])
     mahkeme = next((ln for ln in nonempty[:15] if "MAHKEME" in ln.upper() or "HÂKİMLİĞİ" in ln.upper()), "")
     sonuc = next((ln for ln in nonempty if "SONUÇ" in ln.upper() or "TALEP" in ln.upper()), "")
-    vekil = next((ln for ln in nonempty if "VEKİL" in ln.upper() or "Av." in ln), "")
+    vekil = next((ln for ln in nonempty if "VEKİL" in ln.upper() or ln.startswith("Av.")), "")
     avg_len = round(sum(len(ln) for ln in nonempty) / max(len(nonempty), 1), 1)
     hitap = []
     for ln in nonempty:
         if re.search(r"sunar[ıi]m|arz\s+ederim|sayg[ıi]lar[ıi]mla", ln, re.I):
             hitap.append(ln)
+    sections = []
+    for ln in nonempty:
+        up = ln.upper()
+        for label in (
+            "AÇIKLAMALAR",
+            "ACIKLAMALAR",
+            "HUKUKİ SEBEPLER",
+            "HUKUKI SEBEPLER",
+            "DELİLLER",
+            "DELILLER",
+            "SONUÇ",
+            "SONUC",
+            "EKLER",
+            "KONU",
+        ):
+            if up.startswith(label) or label in up[:40]:
+                sections.append(ln)
+                break
+    numbered = sum(1 for ln in nonempty if re.match(r"^\d+[\).\-:]", ln))
     notes = (
         "Üslup notları (yerel örneklerden):\n"
         f"- Başlık T.C. ile başlıyor: {'evet' if has_tc else 'hayır'}\n"
         f"- Mahkeme satırı: {mahkeme or 'örnekte net değil'}\n"
+        f"- Bölüm başlıkları: {'; '.join(list(dict.fromkeys(sections))[:6]) or 'klasik dilekçe bölümleri'}\n"
+        f"- Numaralı madde yoğunluğu: {numbered} satır\n"
         f"- Sonuç/talep formülü: {sonuc or 'SONUÇ VE TALEP'}\n"
         f"- Vekil satırı: {vekil or 'örnekte net değil'}\n"
-        f"- Kapanış: {'; '.join(hitap[:3]) or 'arz ederim / saygılarımla'}\n"
+        f"- Kapanış: {'; '.join(hitap[:3]) or 'Saygılarımla arz ederim.'}\n"
         f"- Ortalama satır uzunluğu: {avg_len} karakter\n"
-        "Yeni dilekçeyi bu örneklerin hitap, boşluk ve kapanışına benzet; olguları uydurma."
+        "- Yeni dilekçede aynı hitap, bölüm sırası ve kapanışı koru; olguları uydurma; "
+        "açıklamaları örnekteki gibi numaralı ve ayrıntılı yaz."
     )
     return {
         "has_tc": has_tc,
@@ -72,6 +94,8 @@ def extract_notes(text: str) -> dict[str, Any]:
         "sonuc": sonuc,
         "vekil": vekil,
         "kapanis": hitap[:3],
+        "bolumler": list(dict.fromkeys(sections))[:8],
+        "numarali_madde": numbered,
         "ortalama_satir": avg_len,
         "baslik_ornek": header,
         "kapanis_ornek": footer,

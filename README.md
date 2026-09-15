@@ -147,7 +147,7 @@ Yerel klasörle Cursor:
 | `search_emsal` / `get_emsal` | UYAP Emsal (kamu) |
 | `search_kurum` / `get_kurum` | KİK, Rekabet, Sayıştay, KVKK, BDDK, BTK, GİB, Sigorta Tahkim, Uyuşmazlık |
 | `check_kaynaklar` | Kaynak sağlık |
-| `dilekce_taslagi` | Dilekçe iskeleti |
+| `dilekce_taslagi` | Tür bazlı iskelet + yazım rehberi (dava/cevap/islah/istinaf/temyiz/icra) |
 | `uslup_kaydet` / `uslup_liste` | Yerel üslup |
 | `udf_yaz` / `udf_oku` / `docx_to_udf` | UDF |
 
