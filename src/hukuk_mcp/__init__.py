@@ -1,3 +1,3 @@
 """Hukuk MCP — yerel Türk mevzuat, içtihat ve UDF araçları."""
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"

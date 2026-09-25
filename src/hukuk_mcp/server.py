@@ -42,11 +42,13 @@ mcp = FastMCP(
         "Kurum kararları: search_kurum / get_kurum. "
         "KİK için karar numarasını 2025/UH.II-1801 biçiminde yaz; "
         "tam metin search_kurum document_id ile get_kurum. "
-        "Dilekçe: önce dilekce_taslagi çağır (gerekirse arastir=true ile madde/karar slotlansın); "
-        "dönen markdown iskeletini ve yazim_rehberi kurallarını uygula; "
-        "yer tutucuları doldur, açıklamaları numaralı ve ayrıntılı yaz, uydurma madde/karar yazma; "
-        "HUKUKİ SEBEPLER / İÇTİHAT doluysa yalnızca bunları kullan; "
-        "bitince udf_yaz ile kaydetmeyi teklif et. "
+        "Dilekçe istendiğinde mutlaka önce dilekce_taslagi çağır ve dönen iskeletin dışına çıkma. "
+        "Mahkeme satırı ...`NE ile biter. Satırlar: DAVACI, ADRES, VEKİLİ, ADRES, DAVALI, ADRES, "
+        "KONU, DAVA DEĞERİ, AÇIKLAMALAR, DELİLLER, SONUÇ VE İSTEM. "
+        "Kapanış: vekaleten saygılarımızla arz ve talep ederiz, ardından sağda Davacı Vekili ve Av. ad. "
+        "Başka dilekçe düzeni kullanma. Yer tutucuları doldur, açıklamaları numaralı ve ayrıntılı yaz, "
+        "uydurma madde/karar yazma. HUKUKİ SEBEPLER / İÇTİHAT doluysa yalnızca bunları kullan. "
+        "Bitince aynı metni udf_yaz ile kaydet. "
         "Üretilen dilekçe hukuki tavsiye değildir; vekil göndermeden inceler."
     ),
 )
@@ -542,7 +544,7 @@ async def uslup_liste(
 
 @mcp.tool(
     description=(
-        "Tür bazlı dilekçe iskeleti + yazim_rehberi. "
+        "Zorunlu dilekçe iskeleti (mahkeme`NE, DAVACI/ADRES/VEKİLİ/DAVALI/KONU/DAVA DEĞERİ, SONUÇ VE İSTEM). "
         "arastir=true ise konu/sorguyla mevzuat+karar arar ve HUKUKİ SEBEPLER / İÇTİHAT'a yerleştirir. "
         "Elle atıf için atif_mevzuat_json / atif_karar_json verilebilir. "
         "İskeleti doldur; bitince udf_yaz."

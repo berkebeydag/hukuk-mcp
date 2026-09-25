@@ -110,14 +110,8 @@ def markdown_to_blocks(markdown: str) -> list[Block]:
             blocks.append(Paragraph(parse_inline(line.strip()), indent=28.0))
             i += 1
             continue
-        chunk = [line]
+        joined = line.strip()
         i += 1
-        while i < len(lines) and lines[i].strip() and not lines[i].strip().startswith("|") and not _MD_HEADING.match(lines[i].strip()):
-            if _MD_UL.match(lines[i].strip()) or _MD_OL.match(lines[i].strip()):
-                break
-            chunk.append(lines[i])
-            i += 1
-        joined = " ".join(part.strip() for part in chunk)
         para = Paragraph(parse_inline(joined))
         if _is_title(joined):
             para.alignment = 1
@@ -153,109 +147,109 @@ def _font_style(bold: bool, italic: bool) -> int:
     return (1 if bold else 0) + (2 if italic else 0)
 
 
+def _xml_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
 def build_content_xml(blocks: list[Block]) -> str:
+    """UYAP Doküman Editörü 1.8: CDATA ofsetleri, hvl-default, tablo yok.
+
+    Editör tanımadığı tablo çerçevesi veya stil çözümleyici ile dosyayı açmıyor.
+    Tablolar ' | ' ile paragrafa çevrilir.
+    """
     elements: list[str] = []
-    styles: dict[str, str] = {}
     pieces: list[str] = []
     offset = 0
 
-    def style_name(bold: bool, italic: bool, size: int) -> str:
-        key = f"c{_font_style(bold, italic)}_{size}"
-        if key not in styles:
-            styles[key] = (
-                f'  <style name="{key}" type="character" description="run">\n'
-                f'    <resolver type="font">\n'
-                f'      <font name="Times New Roman" size="{size}" style="{_font_style(bold, italic)}"/>\n'
-                "    </resolver>\n"
-                "  </style>"
-            )
-        return key
-
-    def emit_runs(runs: list[Run], size: int) -> str:
+    def emit_piece(text: str, *, tag: str, bold: bool, italic: bool, underline: bool, size: int) -> str:
         nonlocal offset
-        chunks = []
-        for run in runs:
-            length = len(run.text)
-            pieces.append(run.text)
-            name = style_name(run.bold, run.italic, size)
-            chunks.append(
-                f'      <character style="{name}">\n'
-                f'        <content startOffset="{offset}" length="{length}"/>\n'
-                "      </character>"
-            )
-            offset += length
-        return "\n".join(chunks) if chunks else (
-            f'      <content startOffset="{offset}" length="0"/>'
+        if text == "":
+            return ""
+        start = offset
+        pieces.append(text)
+        offset += len(text)
+        extra = ' underline="true"' if underline else ""
+        return (
+            f'    <{tag} resolver="hvl-default" family="Times New Roman" size="{size}" '
+            f'bold="{_xml_bool(bold)}" italic="{_xml_bool(italic)}"{extra} '
+            f'startOffset="{start}" length="{len(text)}"/>'
         )
 
-    def add_sep() -> None:
-        nonlocal offset
-        pieces.append("\n")
-        offset += 1
-
-    for idx, block in enumerate(blocks):
-        if isinstance(block, Paragraph):
-            indent_attr = f' LeftIndent="{block.indent:.2f}"' if block.indent else ""
-            inner = emit_runs(block.runs, block.font_size)
-            elements.append(
-                f'  <paragraph Alignment="{block.alignment}"{indent_attr}>\n'
-                f"{inner}\n"
-                "  </paragraph>"
-            )
+    def emit_paragraph(runs: list[Run], alignment: int, size: int) -> None:
+        raw = "".join(r.text for r in runs)
+        align = alignment
+        if raw.strip().endswith("`NE") or raw.strip().endswith("NE"):
+            if "MAHKEME" in raw.upper() or raw.strip().endswith("`NE"):
+                align = 1
+        if raw.strip() in {"Davacı Vekili", "DAVACI VEKİLİ"} or raw.strip().startswith("Av. "):
+            align = 2
+        chunks: list[str] = []
+        label = ""
+        rest = raw
+        if "\t" in raw and ":" in raw:
+            label, rest = raw.split(":", 1)
+            label = label + ":"
+        if label:
+            for part in label.split("\t"):
+                if part:
+                    chunks.append(emit_piece(part, tag="content", bold=True, italic=False, underline=True, size=size))
+                else:
+                    chunks.append(emit_piece("\t", tag="tab", bold=True, italic=False, underline=True, size=size))
+            if "\t" not in label:
+                pass
+            else:
+                # split ate the tabs; re-emit tabs between label pieces
+                chunks = []
+                bits = label.split("\t")
+                for i, bit in enumerate(bits):
+                    if i:
+                        chunks.append(emit_piece("\t", tag="tab", bold=True, italic=False, underline=True, size=size))
+                    if bit:
+                        chunks.append(emit_piece(bit, tag="content", bold=True, italic=False, underline=True, size=size))
+            if rest:
+                chunks.append(emit_piece(rest, tag="content", bold=False, italic=False, underline=False, size=size))
         else:
-            row_xml = []
-            for r_i, row in enumerate(block.rows):
-                cells = []
-                for c_i, cell in enumerate(row):
-                    inner = emit_runs(cell, 12)
-                    cells.append(
-                        "      <cell>\n"
-                        '        <paragraph Alignment="0">\n'
-                        f"{inner}\n"
-                        "        </paragraph>\n"
-                        "      </cell>"
-                    )
-                    if c_i < len(row) - 1:
-                        pieces.append("\t")
-                        offset += 1
-                row_xml.append("    <row>\n" + "\n".join(cells) + "\n    </row>")
-                if r_i < len(block.rows) - 1:
-                    add_sep()
-            elements.append("  <table>\n" + "\n".join(row_xml) + "\n  </table>")
-        if idx < len(blocks) - 1:
-            add_sep()
+            usable = [r for r in runs if r.text] or [Run(raw or " ")]
+            for run in usable:
+                bold = run.bold or align in {1, 2}
+                chunks.append(emit_piece(run.text, tag="content", bold=bold, italic=run.italic, underline=False, size=size))
+        chunks.append(emit_piece("\n", tag="content", bold=False, italic=False, underline=False, size=size))
+        elements.append(
+            f'  <paragraph Alignment="{align}" resolver="hvl-default">\n'
+            + "\n".join(c for c in chunks if c)
+            + "\n  </paragraph>"
+        )
 
-    body = "".join(pieces)
-    safe_body = body.replace("]]>", "]]]]><![CDATA[>")
+    for block in blocks:
+        if isinstance(block, Paragraph):
+            emit_paragraph(block.runs, block.alignment, block.font_size)
+            continue
+        for row in block.rows:
+            cells = []
+            for cell in row:
+                cells.append("".join(r.text for r in cell).strip())
+            line = " | ".join(c for c in cells if c)
+            emit_paragraph([Run(line or " ")], 0, 12)
 
-    style_xml = "\n".join(
-        [
-            '  <style name="default" type="paragraph" description="Geçerli">\n'
-            '    <resolver type="font">\n'
-            '      <font name="Times New Roman" size="12" style="0"/>\n'
-            "    </resolver>\n"
-            "  </style>",
-            *styles.values(),
-        ]
-    )
-    elements_xml = "\n".join(elements)
+    body = "".join(pieces).replace("]]>", "]]]]><![CDATA[>")
     return (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<template format_id="1.8" view_pref="page" application="hukuk-mcp">\n'
-        "<properties>\n"
-        '  <pageFormat mediaSizeName="1" leftMargin="70.87" rightMargin="70.87" '
-        'topMargin="70.87" bottomMargin="70.87" paperOrientation="1" '
-        'headerFOffset="20.0" footerFOffset="20.0"/>\n'
+        '<?xml version="1.0" encoding="UTF-8" ?>\n'
+        '<template format_id="1.8">\n'
+        f"<content><![CDATA[{body}]]></content>\n"
+        "<properties>"
+        '<pageFormat mediaSizeName="1" leftMargin="70.875" rightMargin="70.875" '
+        'topMargin="70.875" bottomMargin="70.875" paperOrientation="1" '
+        'headerFOffset="20.0" footerFOffset="20.0"/>'
         "</properties>\n"
-        "<content><![CDATA["
-        f"{safe_body}"
-        "]]></content>\n"
-        "<elements>\n"
-        f"{elements_xml}\n"
-        "</elements>\n"
-        "<styles>\n"
-        f"{style_xml}\n"
+        "<styles>"
+        '<style name="default" description="Geçerli" italic="false" bold="false" '
+        'FONT_ATTRIBUTE_KEY="javax.swing.plaf.FontUIResource[family=Times New Roman,name=Times New Roman,style=plain,size=12]" '
+        'size="12" family="Times New Roman"/>'
+        '<style name="hvl-default" description="Gövde" size="12" family="Times New Roman"/>'
         "</styles>\n"
+        '<elements resolver="hvl-default">\n'
+        + "\n".join(elements)
+        + "\n</elements>\n"
         "</template>\n"
     )
 

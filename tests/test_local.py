@@ -100,9 +100,10 @@ def test_dilekce_taslagi():
     )
     assert result["tur"] == "dava"
     assert "Ankara 5. Aile Mahkemesi" in result["markdown"]
-    assert "SONUÇ VE TALEP" in result["markdown"]
-    assert "EKLER" in result["markdown"]
-    assert "arz ederim" in result["markdown"].lower()
+    assert "SONUÇ VE İSTEM" in result["markdown"]
+    assert "DAVACI\t\t:" in result["markdown"]
+    assert "`NE" in result["markdown"]
+    assert "arz ve talep ederiz" in result["markdown"].lower()
     assert "yazim_rehberi" in result
     assert len(result["yazim_rehberi"]) >= 5
     cevap = dilekce_taslagi("cevap", mahkeme="X")
@@ -134,16 +135,19 @@ def test_docx_to_udf(tmp_path: Path):
     assert "CEVAP DİLEKÇESİ" in text
     assert "Davacı" in text
     xml = _udf_xml(out)
-    assert 'style="1"' in xml
-    assert "<table>" in xml
+    assert 'bold="true"' in xml
+    assert "<character" not in xml
+    assert 'resolver="hvl-default"' in xml
+    assert "<table" not in xml
 
 
 def test_udf_bold_and_table():
     blocks = markdown_to_blocks("**Kalın başlık**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |")
     xml = build_content_xml(blocks)
-    assert 'style="1"' in xml
-    assert "<table>" in xml
-    assert "<cell>" in xml
+    assert 'bold="true"' in xml
+    assert "<character" not in xml
+    assert "<table" not in xml
+    assert "A | B" in xml or "A | B" in xml.replace("\n", "")
 
 
 def test_semantic_rerank():

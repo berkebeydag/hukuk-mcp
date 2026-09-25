@@ -27,13 +27,13 @@ _ALIASES = {
 
 # Ortak yazım kuralları — modele JSON ile gider
 _ORTAK_REHBER = [
-    "Şablon iskeletini koru; başlık/taraflar/konu/açıklamalar/hukuki sebepler/deliller/sonuç-talep/imza sırasını bozma.",
+    "Bu iskelet zorunludur. Mahkeme`NE, DAVACI/ADRES/VEKİLİ/DAVALI/KONU/DAVA DEĞERİ/AÇIKLAMALAR/DELİLLER/SONUÇ VE İSTEM sırasını ve sekme etiketlerini değiştirme.",
     "Olayları tarih sırasıyla, somut ve eksiksiz anlat; kısa madde işaretleriyle yetinme — her madde 2–6 cümle olsun.",
     "Mevzuat maddesini search_mevzuat / get_mevzuat_content ile doğrula; uydurma madde yazma. "
     "Şablonda HUKUKİ SEBEPLER / İÇTİHAT doluysa yalnızca bunları kullan.",
     "İçtihatta yalnızca search_karar / get_karar ile bulunan esas ve karar nosunu yaz; yoksa 'araştırılacak' de, uydurma.",
     "Delilleri iddia/savunma ile eşleştir (hangi belge hangi olguyu ispatlar).",
-    "SONUÇ VE TALEP net, numaralı ve uygulanabilir olsun; 'arz ederim' kapanışını kullan.",
+    "SONUÇ VE İSTEM net ve numaralı olsun. Kapanış cümlesi: vekaleten saygılarımızla arz ve talep ederiz. İmza sağda: Davacı Vekili ve Av. ad.",
     "Üslup notları varsa hitap, boşluk ve kapanışı onlara benzet; aksi halde resmi, ölçülü Türkçe kullan.",
     "Çıktıyı udf_yaz ile kaydetmeden önce vekil kontrolü gerektiğini belirt.",
 ]
@@ -88,23 +88,30 @@ def _header_block(
     konu: str,
     ekstra_ust: str = "",
 ) -> str:
-    lines = [
-        "T.C.",
-        mahkeme or "[MAHKEME ADI]",
-        "",
-    ]
+    court = (mahkeme or "[MAHKEME ADI]").strip()
+    if not court.endswith("`NE") and not court.endswith("NE"):
+        court = court.rstrip(".") + "`NE"
+    lines = [court, ""]
     if ekstra_ust.strip():
         lines.append(ekstra_ust.strip())
         lines.append("")
+    if dosya_no.strip():
+        lines.append(f"DOSYA NO\t\t: {dosya_no.strip()}")
+        lines.append("")
     lines.extend(
         [
-            f"Dosya No : {dosya_no or '[Esas No]'}",
+            f"DAVACI\t\t: {davaci or '[Ad Soyad / Unvan] (TCKN: )'}",
+            "ADRES\t\t: [Adres]",
             "",
-            f"DAVACI / TALEP EDEN : {davaci or '[Ad Soyad / Unvan]'}",
-            f"VEKİLİ               : {vekil or '[Avukat Ad Soyad, Baro No, Sicil No]'}",
-            f"DAVALI / KARŞI TARAF : {davali or '[Ad Soyad / Unvan]'}",
+            f"VEKİLİ\t\t: {vekil or 'Av. [Ad Soyad]'}",
+            "ADRES\t\t: [Vekil adresi]",
             "",
-            f"KONU : {konu or '[Kısa konu — hukuki nitelendirme]'}",
+            f"DAVALI\t\t: {davali or '[Ad Soyad / Unvan]'}",
+            "ADRES\t\t: [Davalı adresi]",
+            "",
+            f"KONU\t\t: {konu or '[Kısa konu]'}",
+            "",
+            "DAVA DEĞERİ\t: [Tutar] TL (Fazlaya ilişkin haklarımız saklıdır.)",
             "",
         ]
     )
@@ -112,13 +119,15 @@ def _header_block(
 
 
 def _kapanis(vekil: str) -> str:
-    name = vekil.strip() if vekil.strip() and "[" not in vekil else "[Avukat Ad Soyad]"
+    name = vekil.strip() if vekil.strip() and "[" not in vekil else "Av. [Ad Soyad]"
     return (
-        "Tarih: [GG.AA.YYYY]\n\n"
-        "Saygılarımla arz ederim.\n\n"
+        "SONUÇ VE İSTEM\t:\n\n"
+        "\tYukarıda arz ve izah edilen sebepler doğrultusunda;\n\n"
+        "\t[Net ve numaralı talepler]\n\n"
+        "\tYargılama giderleri ve vekalet ücretinin karşı tarafa yükletilmesine karar verilmesini "
+        "vekaleten saygılarımızla arz ve talep ederiz. [GG/AA/YYYY]\n\n\n"
+        "Davacı Vekili\n"
         f"{name}\n"
-        "[Baro / Sicil No]\n"
-        "Davacı / Talep Eden Vekili\n"
     )
 
 
@@ -422,6 +431,9 @@ def dilekce_taslagi(
         header = header.replace("[MAHKEME ADI]", icra_dairesi or "[İCRA DAİRESİ / MAHKEME]")
 
     body, bolumler = _body_for_tur(key)
+    body = body.replace("AÇIKLAMALAR\n-----------", "AÇIKLAMALAR\t:")
+    if "SONUÇ VE TALEP" in body:
+        body = body.split("SONUÇ VE TALEP")[0].rstrip() + "\n"
     mev_list = parse_atif_list(atif_mevzuat)
     kar_list = parse_atif_list(atif_karar)
     if mev_list or kar_list:
