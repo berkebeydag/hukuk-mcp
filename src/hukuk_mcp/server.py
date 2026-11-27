@@ -11,6 +11,11 @@ from pydantic import Field
 
 from hukuk_mcp import __version__
 from hukuk_mcp.clients.anayasa import AnayasaClient
+from hukuk_mcp.clients.archive import (
+    COURT_TYPE_TO_ARCHIVE_SOURCE,
+    ArchiveClient,
+    parse_archive_id,
+)
 from hukuk_mcp.clients.bedesten import BedestenClient
 from hukuk_mcp.clients.emsal import EmsalClient
 from hukuk_mcp.clients.karararama import KarararamaClient, split_resmi_id
@@ -58,6 +63,16 @@ anayasa = AnayasaClient()
 emsal = EmsalClient()
 karararama = KarararamaClient()
 kurumlar = KurumClient()
+archive = ArchiveClient()
+
+
+def _parse_year(value: str) -> int | None:
+    s = (value or "").strip()
+    if len(s) >= 4 and s[:4].isdigit():
+        return int(s[:4])
+    if len(s) >= 4 and s[-4:].isdigit():
+        return int(s[-4:])
+    return None
 
 
 def _dump(data: Any) -> str:
@@ -182,15 +197,17 @@ async def search_karar(
     madde: str = Field("", description="Danıştay detay: madde no"),
     page: int = Field(1, ge=1),
     kaynak: str = Field(
-        "bedesten",
-        description="bedesten (Adalet), resmi (karararama.yargitay/danistay), hepsi (ikisi). 429 olunca resmiye düşer.",
+        "hibrit",
+        description="hibrit (arşiv + canlı fallback), arsiv (sadece hızlı FTS5 arşivi), bedesten, resmi, hepsi.",
     ),
     semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
 ) -> str:
-    src = (kaynak or "bedesten").strip().lower()
-    if src not in {"bedesten", "resmi", "hepsi"}:
-        return _dump({"error": "kaynak bedesten, resmi veya hepsi olmalı."})
+    src = (kaynak or "hibrit").strip().lower()
+    if src not in {"hibrit", "arsiv", "bedesten", "resmi", "hepsi"}:
+        return _dump({"error": "kaynak hibrit, arsiv, bedesten, resmi veya hepsi olmalı."})
     types = court_types or ["YARGITAYKARARI", "DANISTAYKARAR"]
+    if src == "hibrit" and not archive.is_configured():
+        src = "bedesten"
     skey = search_key(
         phrase=phrase,
         court_types=types,
@@ -213,6 +230,46 @@ async def search_karar(
     buckets: list[dict[str, Any]] = []
     errors: list[Any] = []
     notes: list[str] = []
+
+    if src in {"hibrit", "arsiv"}:
+        arch_sources = sorted(
+            {COURT_TYPE_TO_ARCHIVE_SOURCE[t] for t in types if t in COURT_TYPE_TO_ARCHIVE_SOURCE}
+        ) or ["yargitay", "danistay"]
+        arch_court = "" if (birim_adi or "ALL").upper() == "ALL" else (resolve_birim(birim_adi) or birim_adi)
+        y_from = _parse_year(karar_tarihi_start) or _parse_year(karar_yil)
+        y_to = _parse_year(karar_tarihi_end) or _parse_year(karar_yil)
+        arch = await archive.search(
+            q=phrase,
+            sources=arch_sources,
+            court=arch_court,
+            year_from=y_from,
+            year_to=y_to,
+            esas_no=esas_no,
+            karar_no=karar_no,
+            page=page,
+        )
+        if arch.get("error"):
+            errors.append({"arsiv": arch.get("error")})
+        else:
+            buckets.extend(arch.get("decisions") or [])
+        if src == "arsiv" or (src == "hibrit" and buckets):
+            ranked = await _rank(phrase, _dedupe_karar(buckets), semantik)
+            result: dict[str, Any] = {
+                "decisions": ranked,
+                "total": len(ranked),
+                "page": page,
+                "kaynak": "arsiv",
+                "searched_courts": types,
+            }
+            if arch.get("elapsed_ms") is not None:
+                result["elapsed_ms"] = arch["elapsed_ms"]
+            if errors:
+                result["partial_errors"] = errors
+            if ranked:
+                cache_put(skey, result, ttl=SEARCH_TTL)
+            return _dump(result)
+        notes.append("Arşivde sonuç bulunamadı/ulaşılamadı; canlı API denendi.")
+        src = "bedesten"
     used_resmi = src in {"resmi", "hepsi"}
     if esas_no or karar_no or esas_yil or karar_yil or mevzuat_no or mevzuat_adi or madde:
         if src == "bedesten":
@@ -308,7 +365,10 @@ async def get_karar(
     cached = cache_get(ckey)
     if cached:
         return _dump(cached)
-    if prefix in {"yargitay", "danistay"}:
+    arch_ref = parse_archive_id(document_id)
+    if arch_ref:
+        result = await archive.get_decision(arch_ref[0], arch_ref[1], page=page)
+    elif prefix in {"yargitay", "danistay"}:
         result = await karararama.get_document(document_id, page)
     else:
         result = await bedesten.get_karar(document_id, page)
@@ -330,6 +390,12 @@ async def search_aym(
     page: int = Field(1, ge=1),
     semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
 ) -> str:
+    if archive.is_configured():
+        aym_src = "aym_norm" if decision_type == "norm_denetimi" else "aym_bb"
+        arch = await archive.search(q=keywords, sources=[aym_src], page=page)
+        if not arch.get("error") and arch.get("decisions"):
+            arch["decisions"] = await _rank(keywords, arch["decisions"], semantik)
+            return _dump(arch)
     result = await anayasa.search(keywords, decision_type=decision_type, page=page)
     docs = result.get("decisions")
     if isinstance(docs, list):
@@ -345,6 +411,9 @@ async def get_aym(
     document_url: str = Field(..., description="search_aym document_url"),
     page: int = Field(1, ge=1),
 ) -> str:
+    arch_ref = parse_archive_id(document_url)
+    if arch_ref:
+        return _dump(await archive.get_decision(arch_ref[0], arch_ref[1], page=page))
     return _dump(await anayasa.get_document(document_url, page))
 
 
@@ -361,6 +430,19 @@ async def search_emsal(
     karar_yil: str = Field("", description="Karar yılı"),
     semantik: bool = Field(True, description="Sonuçları sorguya göre yeniden sırala."),
 ) -> str:
+    if archive.is_configured():
+        y_from = _parse_year(start_date) or _parse_year(karar_yil)
+        y_to = _parse_year(end_date) or _parse_year(karar_yil)
+        arch = await archive.search(
+            q=keyword,
+            sources=["emsal"],
+            year_from=y_from,
+            year_to=y_to,
+            page=page,
+        )
+        if not arch.get("error") and arch.get("decisions"):
+            arch["decisions"] = await _rank(keyword, arch["decisions"], semantik)
+            return _dump(arch)
     result = await emsal.search(
         keyword,
         page=page,
@@ -383,6 +465,9 @@ async def get_emsal(
     decision_id: str = Field(..., description="search_emsal id"),
     page: int = Field(1, ge=1),
 ) -> str:
+    arch_ref = parse_archive_id(decision_id)
+    if arch_ref:
+        return _dump(await archive.get_decision(arch_ref[0], arch_ref[1], page=page))
     return _dump(await emsal.get_document(decision_id, page))
 
 
