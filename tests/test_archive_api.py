@@ -224,3 +224,52 @@ async def test_hybrid_search_and_fallback(archive_server, monkeypatch):
     assert fb_data["total"] == 1
     assert fb_data["decisions"][0]["document_id"] == "bed-999"
     assert "canlı API denendi" in fb_data.get("note", "")
+
+
+def test_mcp_streamable_http_endpoint(archive_server):
+    base_url, api_key = archive_server
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+    # initialize
+    req_init = Request(
+        f"{base_url}/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode(),
+        headers=headers,
+        method="POST",
+    )
+    with urlopen(req_init) as resp:
+        assert resp.status == 200
+        body = json.loads(resp.read().decode("utf-8"))
+        assert body["result"]["serverInfo"]["name"] == "Hukuk MCP"
+
+    # tools/list
+    req_list = Request(
+        f"{base_url}/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).encode(),
+        headers=headers,
+        method="POST",
+    )
+    with urlopen(req_list) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        names = {t["name"] for t in body["result"]["tools"]}
+        assert {"search_karar", "get_karar", "archive_status"}.issubset(names)
+
+    # tools/call search_karar
+    req_call = Request(
+        f"{base_url}/mcp",
+        data=json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "search_karar", "arguments": {"q": "İŞÇİNİN KIDEM"}},
+            }
+        ).encode(),
+        headers=headers,
+        method="POST",
+    )
+    with urlopen(req_call) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        payload = json.loads(body["result"]["content"][0]["text"])
+        assert payload["count"] == 1
+        assert payload["decisions"][0]["document_id"] == "1001"

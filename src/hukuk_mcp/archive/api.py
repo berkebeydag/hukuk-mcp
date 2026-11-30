@@ -552,6 +552,175 @@ class ArchiveRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
+    def _mcp_tools_list(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "search_karar",
+                "description": (
+                    "11 milyon Türk yargı kararı arşivinde (Yargıtay, Danıştay, UYAP Emsal, AYM) "
+                    "hızlı Türkçe tam metin araması yapar. Tam metin için dönen source ve document_id ile get_karar çağır."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "q": {"type": "string", "description": "Türkçe arama sorgusu (tam cümle için tırnak kullan)."},
+                        "sources": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Kaynak listesi: yargitay, danistay, emsal, aym, aym_bb, aym_norm.",
+                        },
+                        "court": {"type": "string", "description": "Daire/mahkeme filtresi (isteğe bağlı)."},
+                        "esas_no": {"type": "string", "description": "Esas no, örn. 2024/1184"},
+                        "karar_no": {"type": "string", "description": "Karar no, örn. 2024/7078"},
+                        "year_from": {"type": "integer", "description": "Başlangıç yılı"},
+                        "year_to": {"type": "integer", "description": "Bitiş yılı"},
+                        "page": {"type": "integer", "default": 1},
+                        "limit": {"type": "integer", "default": 10},
+                    },
+                    "required": ["q"],
+                },
+            },
+            {
+                "name": "get_karar",
+                "description": "search_karar sonucundan gelen source ve document_id ile kararın tam metnini (sayfalı) ve resmi URL'sini getirir.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "source": {"type": "string", "description": "yargitay, danistay, emsal, aym_bb veya aym_norm"},
+                        "document_id": {"type": "string", "description": "Karar kimliği (document_id)"},
+                        "page": {"type": "integer", "default": 1},
+                        "page_size": {"type": "integer", "default": 5000},
+                    },
+                    "required": ["source", "document_id"],
+                },
+            },
+            {
+                "name": "archive_status",
+                "description": "Arşivdeki veritabanlarının durumunu ve toplam karar sayılarını döner.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+        ]
+
+    def _handle_mcp_rpc(self, msg: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
+        rpc_id = msg.get("id")
+        method = msg.get("method", "")
+        params = msg.get("params") or {}
+
+        if method == "notifications/initialized" or (rpc_id is None and method.startswith("notifications/")):
+            return HTTPStatus.ACCEPTED, None
+
+        if method == "initialize":
+            return HTTPStatus.OK, {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {
+                    "protocolVersion": params.get("protocolVersion", "2025-03-26"),
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": "Hukuk MCP", "version": "0.1.4"},
+                    "instructions": (
+                        "Türk yargı kararları arşivi (11 milyon karar: Yargıtay, Danıştay, UYAP Emsal, AYM). "
+                        "Önce search_karar ile ara, sonra source ve document_id ile get_karar çağır."
+                    ),
+                },
+            }
+
+        if method == "ping":
+            return HTTPStatus.OK, {"jsonrpc": "2.0", "id": rpc_id, "result": {}}
+
+        if method == "tools/list":
+            return HTTPStatus.OK, {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"tools": self._mcp_tools_list()},
+            }
+
+        if method == "tools/call":
+            name = params.get("name", "")
+            args = params.get("arguments") or {}
+            try:
+                if name == "search_karar":
+                    res = self.server.store.search(
+                        q=str(args.get("q") or ""),
+                        sources=args.get("sources"),
+                        court=str(args.get("court") or ""),
+                        year_from=args.get("year_from"),
+                        year_to=args.get("year_to"),
+                        esas_no=str(args.get("esas_no") or ""),
+                        karar_no=str(args.get("karar_no") or ""),
+                        page=max(1, int(args.get("page") or 1)),
+                        limit=max(1, min(_MAX_LIMIT, int(args.get("limit") or _DEFAULT_LIMIT))),
+                    )
+                elif name == "get_karar":
+                    src = str(args.get("source") or "")
+                    doc_id = str(args.get("document_id") or "")
+                    if doc_id.startswith("arsiv:") and ":" in doc_id[6:]:
+                        src, doc_id = doc_id[6:].split(":", 1)
+                    res = self.server.store.get_decision(
+                        src,
+                        doc_id,
+                        page=max(1, int(args.get("page") or 1)),
+                        page_size=max(500, min(_MAX_PAGE_SIZE, int(args.get("page_size") or _DEFAULT_PAGE_SIZE))),
+                    ) or {"error": "not_found"}
+                elif name == "archive_status":
+                    res = self.server.store.health()
+                else:
+                    return HTTPStatus.OK, {
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "error": {"code": -32601, "message": f"Unknown tool: {name}"},
+                    }
+                text = json.dumps(res, ensure_ascii=False, indent=2)
+                return HTTPStatus.OK, {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": {"content": [{"type": "text", "text": text}], "isError": False},
+                }
+            except Exception as exc:
+                return HTTPStatus.OK, {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                        "isError": True,
+                    },
+                }
+
+        return HTTPStatus.OK, {
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        if path != "/mcp":
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        if not self._check_auth():
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 1024 * 1024:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
+            return
+
+        if isinstance(payload, dict):
+            status, resp = self._handle_mcp_rpc(payload)
+            if resp is None:
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send_json(status, resp)
+            return
+
+        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_rpc_payload"})
+
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Hukuk MCP read-only archive HTTP API")
