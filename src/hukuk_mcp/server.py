@@ -808,7 +808,16 @@ def _dedupe_karar(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def main() -> None:
-    mcp.run()
+    import os
+
+    transport = os.environ.get("HUKUK_MCP_TRANSPORT", "stdio").strip().lower()
+    if transport in {"http", "streamable-http", "sse"}:
+        host = os.environ.get("HUKUK_MCP_HOST", "127.0.0.1").strip()
+        port = int(os.environ.get("HUKUK_MCP_PORT", "8788"))
+        t = "streamable-http" if transport in {"http", "streamable-http"} else "sse"
+        mcp.run(transport=t, host=host, port=port, path="/mcp")
+    else:
+        mcp.run()
 
 
 if __name__ == "__main__":
