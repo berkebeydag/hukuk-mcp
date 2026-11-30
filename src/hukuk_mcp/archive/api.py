@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -461,14 +462,86 @@ class ArchiveRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         log.info("%s - %s", self.address_string(), format % args)
 
-    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, DELETE, OPTIONS")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Accept, Authorization, X-API-Key, Mcp-Session-Id, MCP-Protocol-Version",
+        )
+        self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
+
+    def _send_json(
+        self, status: int, payload: dict[str, Any], *, extra_headers: dict[str, str] | None = None
+    ) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _read_body(self) -> bytes:
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                line = self.rfile.readline().strip()
+                if not line:
+                    break
+                size = int(line.split(b";", 1)[0], 16)
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                total += size
+                if total > 1024 * 1024:
+                    raise ValueError("payload_too_large")
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            return b"".join(chunks)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 1024 * 1024:
+            raise ValueError("invalid_content_length")
+        return self.rfile.read(length)
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        if path in ("/health", "/mcp"):
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(HTTPStatus.NOT_FOUND)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        if path != "/mcp":
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        if not self._check_auth():
+            return
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _check_auth(self) -> bool:
         expected = self.server.api_key
@@ -494,7 +567,19 @@ class ArchiveRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, self.server.store.health())
             return
 
+        if path.startswith("/.well-known/"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+
         if not self._check_auth():
+            return
+
+        if path == "/mcp":
+            self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+            self.send_header("Allow", "POST, HEAD, DELETE, OPTIONS")
+            self._send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
 
         if path == "/v1/search":
@@ -699,24 +784,27 @@ class ArchiveRequestHandler(BaseHTTPRequestHandler):
             return
         if not self._check_auth():
             return
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 1024 * 1024:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
-            return
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            raw_body = self._read_body()
+            payload = json.loads(raw_body.decode("utf-8"))
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
         except Exception:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
             return
 
         if isinstance(payload, dict):
+            session_id = self.headers.get("Mcp-Session-Id") or uuid.uuid4().hex
             status, resp = self._handle_mcp_rpc(payload)
             if resp is None:
                 self.send_response(status)
+                self._send_cors_headers()
+                self.send_header("Mcp-Session-Id", session_id)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
             else:
-                self._send_json(status, resp)
+                self._send_json(status, resp, extra_headers={"Mcp-Session-Id": session_id})
             return
 
         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_rpc_payload"})
